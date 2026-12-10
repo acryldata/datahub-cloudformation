@@ -50,6 +50,7 @@ Metadata:
             - TaskCpu
             - TaskMemory
             - TaskEphemeralStorageSizeInGiB
+            - ReadonlyRootFilesystem
 
       ParameterLabels:
         SubnetID: 
@@ -116,6 +117,8 @@ Metadata:
           Default: "The ECS Task Memory value, check https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-cpu-memory-error.html"
         TaskEphemeralStorageSizeInGiB:
           Default: "The amount of ephemeral storage to allocate for the task"
+        ReadonlyRootFilesystem:
+          Default: "Run the executor with a read-only root filesystem"
 Parameters:
   SubnetID:
     Type: "AWS::EC2::Subnet::Id"
@@ -287,6 +290,11 @@ Parameters:
     Type: "String"
     Default: "21"
     Description: "The total amount, in GiB, of ephemeral storage to set for the task"
+  ReadonlyRootFilesystem:
+    Type: "String"
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: "(Optional) Run the executor with a read-only root filesystem. Adds a writable /tmp volume on the task's ephemeral storage, sets HOME=/tmp and UV_CACHE_DIR=/tmp/uv-cache (do not also set them in OptionalEnvVars), and turns ECS Exec off. Default false. Set true to turn it on."
 Conditions:
   UseAwsRegion: !Not [!Equals [!Ref AwsRegion, ""]]
   UseExistingDataHubAccessTokenSecret: !Not [!Equals [!Ref ExistingDataHubAccessTokenSecretArn, ""]]
@@ -343,6 +351,7 @@ Conditions:
   UseImageTag: !Not [!Equals [!Ref ImageTag, ""]]
   UseExecutorPoolId: !Not [!Equals [!Ref ExecutorPoolId, ""]]
   UseKafkaChannel: !Equals [!Ref Channel, "KAFKA"]
+  UseReadonlyRootFilesystem: !Equals [!Ref ReadonlyRootFilesystem, "true"]
   UseDataHubIngestionsMaxWorkers: !Not [!Equals [!Ref DataHubIngestionsMaxWorkers, ""]]
   UseDataHubMonitorsMaxWorkers: !Not [!Equals [!Ref DataHubMonitorsMaxWorkers, ""]]
   UseDataHubIngestionsSignalPollInterval: !Not [!Equals [!Ref DataHubIngestionsSignalPollInterval, ""]]
@@ -596,6 +605,10 @@ Resources:
       Memory: !Ref TaskMemory
       EphemeralStorage:
         SizeInGiB: !Ref TaskEphemeralStorageSizeInGiB
+      Volumes: !If
+        - UseReadonlyRootFilesystem
+        - - Name: tmp
+        - !Ref "AWS::NoValue"
       TaskRoleArn: !Ref TaskRole
       NetworkMode: awsvpc
       ExecutionRoleArn: !GetAtt ExecutionRole.Arn
@@ -606,6 +619,17 @@ Resources:
             - !Join [":", [ "795586375822.dkr.ecr.us-west-2.amazonaws.com/datahub-executor", !Ref ImageTag]]
             - 795586375822.dkr.ecr.us-west-2.amazonaws.com/datahub-executor
           Command: ["/start_datahub_executor.sh"]
+          ReadonlyRootFilesystem: !If [UseReadonlyRootFilesystem, true, !Ref "AWS::NoValue"]
+          MountPoints: !If
+            - UseReadonlyRootFilesystem
+            - - SourceVolume: tmp
+                ContainerPath: /tmp
+            - !Ref "AWS::NoValue"
+          DependsOn: !If
+            - UseReadonlyRootFilesystem
+            - - ContainerName: !Sub "${AWS::StackName}-tmp-init"
+                Condition: SUCCESS
+            - !Ref "AWS::NoValue"
           LogConfiguration:
             LogDriver: awslogs
             Options:
@@ -679,6 +703,16 @@ Resources:
               Value: !If [UseKafkaChannel, "kafka-worker", "worker"]
             - Name: UV_LINK_MODE
               Value: !Ref UvLinkMode
+            - !If
+              - UseReadonlyRootFilesystem
+              - Name: UV_CACHE_DIR
+                Value: /tmp/uv-cache
+              - !Ref "AWS::NoValue"
+            - !If
+              - UseReadonlyRootFilesystem
+              - Name: HOME
+                Value: /tmp
+              - !Ref "AWS::NoValue"
             - !If
               - UseAwsRegion
               - Name: AWS_REGION
@@ -832,6 +866,28 @@ Resources:
               - Name: !Select [0, !Split ["=", !Select [9, !Split [",", !Ref OptionalEnvVars]]]]
                 Value: !Select [1, !Split ["=", !Select [9, !Split [",", !Ref OptionalEnvVars]]]]
               - !Ref "AWS::NoValue"
+        # Makes the root-owned 0755 /tmp bind mount writable for the executor (uid 1000).
+        - !If
+          - UseReadonlyRootFilesystem
+          - Name: !Sub "${AWS::StackName}-tmp-init"
+            Image: !If
+              - UseImageTag
+              - !Join [":", [ "795586375822.dkr.ecr.us-west-2.amazonaws.com/datahub-executor", !Ref ImageTag]]
+              - 795586375822.dkr.ecr.us-west-2.amazonaws.com/datahub-executor
+            Essential: false
+            User: "0"
+            ReadonlyRootFilesystem: true
+            Command: ["chmod", "1777", "/tmp"]
+            MountPoints:
+              - SourceVolume: tmp
+                ContainerPath: /tmp
+            LogConfiguration:
+              LogDriver: awslogs
+              Options:
+                awslogs-region: !Ref AWS::Region
+                awslogs-group: !Ref LogGroup
+                awslogs-stream-prefix: ecs
+          - !Ref "AWS::NoValue"
 
       RequiresCompatibilities:
         - FARGATE
@@ -845,7 +901,7 @@ Resources:
       TaskDefinition: !Ref TaskDefinition
       DesiredCount: !Ref DesiredCount
       LaunchType: FARGATE
-      EnableExecuteCommand: true
+      EnableExecuteCommand: !If [UseReadonlyRootFilesystem, false, true]
       NetworkConfiguration:
         AwsvpcConfiguration:
           Subnets:
