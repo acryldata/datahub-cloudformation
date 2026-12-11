@@ -877,7 +877,8 @@ Resources:
             Essential: false
             User: "0"
             ReadonlyRootFilesystem: true
-            Command: ["chmod", "1777", "/tmp"]
+            EntryPoint: ["chmod"]
+            Command: ["1777", "/tmp"]
             MountPoints:
               - SourceVolume: tmp
                 ContainerPath: /tmp
