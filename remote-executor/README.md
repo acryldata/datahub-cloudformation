@@ -36,3 +36,4 @@
     - TaskCpu: please reference https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-cpu-memory-error.html for available combination
     - TaskMemory: please reference https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-cpu-memory-error.html for available combination
     - TaskEphemeralStorageSizeInGiB: ephemeral storage (GiB) for the task; increase if you hit "No space left on device" during large ingestions
+    - ReadonlyRootFilesystem: "true" runs the executor with a read-only root filesystem. Adds a writable /tmp volume on the task's ephemeral storage (made writable by a short-lived init container), sets HOME=/tmp and UV_CACHE_DIR=/tmp/uv-cache (do not also set them in OptionalEnvVars), and turns ECS Exec off (default "false")
